@@ -38,3 +38,8 @@ surrogate ID cannot provide that condition.
 **To resolve before writing `load.py`:** decide what identifies an event for the `MERGE ... ON`
 clause (for example a unique constraint on identifying fields), and test that it survives a
 revision of the source data. Record the outcome in DECISIONS.md.
+
+**Resolved 2026-11-29:** business key = (`event_time_utc`, `latitude`, `longitude`), DECISIONS.md
+no. 22. Evidence from 13 days of snapshots in `docs/business_key_analysis.md`. No revision was
+observed in that period, so "survives a revision" is covered by a post-load duplicate check rather
+than by observation.

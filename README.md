@@ -2,91 +2,148 @@
 
 [![tests](https://github.com/Mauladiaji/Project-ETL-Pipeline-Earthquake/actions/workflows/tests.yml/badge.svg)](https://github.com/Mauladiaji/Project-ETL-Pipeline-Earthquake/actions/workflows/tests.yml)
 
-An hourly data pipeline that builds a permanent, deduplicated history of Indonesian earthquakes
-from a public source that only ever exposes the latest 15 events.
+An hourly data pipeline that builds a **permanent, deduplicated history of Indonesian earthquakes**
+from a public source that only ever exposes the latest events.
 
 > **Status:** in progress. The pipeline runs hourly on a local setup (Python + PostgreSQL in
-> Docker): extract, land, validate, transform, idempotent load, quality checks and backfill.
-> Not yet done: containerising the pipeline and deploying it to GCP.
+> Docker). Containerising it and deploying to GCP are the next steps.
 
 ## The problem
 
 BMKG (Indonesia's Meteorology, Climatology and Geophysics Agency) publishes earthquake data as a
-**sliding window**: the feed always holds the 15 most recent events, and there is no way to request
-historical data. Think of a notice board that fits exactly 15 sheets of paper — every new sheet
-pushes the oldest one off.
+**sliding window**: a feed holds the 15 most recent events, and there is no way to request history.
+Think of a notice board that fits exactly 15 sheets of paper: every new sheet pushes the oldest off.
 
-Copying that board into a table every hour creates three problems:
+Copying that board into a table every hour raises four problems:
 
-1. **Duplicates** — a naive `INSERT` stores the same earthquake up to 15 times.
-2. **Gaps** — if the job stops for a day and more than 15 events occur, the overflow is lost forever.
-3. **Dirty formats** — dates like `15 Mei 2026`, times in WIB, depth as the string `10 km`,
-   magnitude as text.
+1. **Duplicates**: a naive `INSERT` stores the same earthquake again on every pull.
+2. **Gaps**: events that leave the window while the job is down are gone for good.
+3. **No event ID**: nothing in the data says "this is the earthquake you saw an hour ago".
+4. **Text everywhere**: magnitude `"5.2"`, depth `"10 km"`, coordinates `"-8.10,120.49"`.
 
-The pipeline's value is that it **creates history the source does not keep**: after a month BMKG
-still shows 15 events, while the target table holds hundreds — each exactly once.
+The pipeline's value is that it **creates history the source does not keep**.
 
-## Design goals
+## What it demonstrates
 
-| Goal | Meaning | How it is measured |
+| Topic | How it is handled | Evidence |
 |---|---|---|
-| Idempotent | Re-running any hour produces the same table | Row count unchanged after 3 re-runs |
-| Incremental | Only new or changed records are written | New vs unchanged counts logged per run |
-| Resilient | Transient errors are retried with backoff | % of scheduled runs that succeed |
-| Replayable | Raw responses are kept intact | Backfill from raw tested at least once |
-| Observable | Every run records what was fetched, written, rejected | Alert fired during a failure drill |
-| Low cost | Runs inside the GCP free tier | Billing report: $0/month |
+| Idempotent load | Staging table plus one `MERGE` on a business key | Re-running the same input changes no rows ([tests](tests/integration/test_load.py)) |
+| Choosing a key without an ID | 13 days of snapshots (80 earthquakes) analysed with SQL before deciding | [Business key analysis](docs/business_key_analysis.md) |
+| Replay and backfill | Raw responses are kept untouched; tables can be rebuilt from them | 270 runs replayed into 104 earthquakes (4 Dec 2026) |
+| Safe destructive operations | Backfill runs in one transaction, as a dry run by default, and commits only if its checks pass | [`backfill.py`](src/bmkg_pipeline/backfill.py) |
+| Data quality | Invalid records go to a quarantine table with reasons; checks run after each load | `quarantine`, `pipeline_runs` |
+| Testing | Unit, integration and end-to-end tests on every push | 76 tests, GitHub Actions |
+| Decisions | Every choice recorded with its alternative and trade-off | [DECISIONS.md](DECISIONS.md) |
 
 ## Architecture
 
-### Local development (current stage)
+### Running today (local)
 
+```mermaid
+flowchart LR
+    SCH["Windows Task Scheduler<br/>hourly"] --> EX
+    BMKG[("BMKG Open Data<br/>3 JSON feeds")] --> EX["extract<br/>retry + backoff"]
+    EX --> LAND["land"]
+    LAND --> RAW[("data/raw<br/>untouched JSON")]
+    LAND --> PROC["validate + transform"]
+    RAW -. "backfill (replay)" .-> PROC
+    PROC -- valid --> LOAD["load<br/>staging + MERGE"]
+    PROC -- rejected --> QUAR[("quarantine")]
+    LOAD --> EQ[("earthquakes")]
+    LOAD --> MON["monitor<br/>quality checks"]
+    MON --> RUNS[("pipeline_runs")]
+
+    subgraph PG["PostgreSQL (Docker Compose)"]
+        EQ
+        QUAR
+        RUNS
+    end
 ```
-BMKG Open Data  --JSON-->  Python pipeline (venv)  --write-->  data/raw/<ingest_date>/
-3 JSON feeds                      |                                    |
-                                  | structured logs                    | load
-                                  v                                    v
-                            console / file                     PostgreSQL (Docker Compose)
-                                                               staging -> earthquakes
+
+### Target on GCP (planned, not built yet)
+
+```mermaid
+flowchart LR
+    CS["Cloud Scheduler"] --> CRJ["Cloud Run Job"]
+    BMKG[("BMKG Open Data")] --> CRJ
+    CRJ --> GCS[("Cloud Storage<br/>raw zone")]
+    CRJ --> BQ[("BigQuery<br/>staging + MERGE")]
+    CRJ --> LOG["Cloud Logging + alerts"]
+    BQ --> LS["Looker Studio"]
 ```
 
-### Target (production)
-
-<!-- TODO: add the GCP diagram (Cloud Scheduler -> Cloud Run Job -> Cloud Storage -> BigQuery -> Looker Studio) -->
-
-Storage targets are swapped through configuration, not by rewriting pipeline logic:
-local folder ↔ Cloud Storage, PostgreSQL ↔ BigQuery.
-
-## The six steps of one run
+## One run, step by step
 
 | # | Step | Module | What it does |
 |---|---|---|---|
-| 1 | Extract | `extract.py` | Calls the 3 BMKG feeds; retries 5xx and timeouts 3× with exponential backoff |
-| 2 | Land raw | `land.py` | Stores each response as-is, partitioned by ingest date, never overwritten |
-| 3 | Validate | `validate.py` | Checks required fields and plausible ranges; rejected rows go to a quarantine table, not the bin |
-| 4 | Transform | `transform.py` | Parses Indonesian dates, converts WIB to UTC, casts depth and magnitude, builds the unique key |
-| 5 | Load | `load.py` | `MERGE` into the target table by unique key — insert new, update revised, skip unchanged |
-| 6 | Log & alert | `logging_setup.py` | One structured log line per run (fetched, new, updated, rejected); alerts on failure |
+| 1 | Extract | `extract.py` | Calls the 3 feeds (10 s timeout). Timeouts, connection errors, 5xx and non-JSON bodies are tried up to 3 times with exponential backoff; 4xx is not retried |
+| 2 | Land raw | `land.py` | Saves each response as-is to `data/raw/<feed>/<YYYY-MM-DD>/<HHMMSS>Z.json` (UTC ingest time), never overwritten |
+| 3 | Validate | `validate.py` | Requires time, coordinates, magnitude and depth; checks ranges, region and that the time is not in the future |
+| 4 | Transform | `transform.py` | Uses the ISO 8601 UTC `DateTime`, splits coordinates, turns `"10 km"` into a number, blank text into `NULL` |
+| 5 | Load | `load.py` | One `MERGE` on `(event_time_utc, latitude, longitude)`: insert new, update revised, skip unchanged |
+| 6 | Observe | `monitor.py` | Runs quality checks, records the run in `pipeline_runs`, sets the exit code |
+
+All feeds are landed **before** any processing, so a bug or a change in BMKG's format cannot cost
+raw data. One failing feed does not stop the others, but the run exits with code 1.
+
+## Design goals
+
+| Goal | How it is measured | Status |
+|---|---|---|
+| Idempotent | Row count unchanged after 3 re-runs | Met, covered by tests |
+| Incremental | New, updated and unchanged counted per run | Met, logged and stored in `pipeline_runs` |
+| Resilient | Share of scheduled runs that succeed | Retry in place; success rate not reported yet |
+| Replayable | Backfill from raw tested at least once | Met |
+| Observable | An alert fires during a failure drill | Partly: run history, warnings and exit codes; no active alert yet |
+| Low cost | Billing report shows $0 per month | Not deployed yet |
 
 ## How to run
 
-<!-- TODO: fill in once the pipeline runs end to end -->
+Requirements: Python 3.12 and Docker.
 
 ```bash
 # 1. Configuration
-cp .env.example .env          # then edit the values
+cp .env.example .env                  # then set a local password
 
-# 2. Start the local database
-docker compose up -d
+# 2. Local database
+docker compose up -d                  # wait until `docker compose ps` shows "healthy"
 
-# 3. Install dependencies
+# 3. Python environment
 python -m venv .venv
-.venv/Scripts/activate        # Windows PowerShell: .\.venv\Scripts\Activate.ps1
+source .venv/bin/activate             # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+```
 
-# 4. Run one pipeline cycle
+**4. Create the tables** (safe to run again):
+
+```bash
+for f in sql/0*.sql; do
+  docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < "$f"
+done
+```
+
+```powershell
+# Windows PowerShell
+Get-ChildItem sql\0*.sql | Sort-Object Name | ForEach-Object {
+  Get-Content $_.FullName -Raw | docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1'
+}
+```
+
+**5. Run one pipeline cycle** (calls BMKG once per feed; please do not run it in a tight loop):
+
+```bash
 python -m src.bmkg_pipeline.main
 ```
+
+**6. Rebuild the tables from the raw zone** (optional):
+
+```bash
+python -m src.bmkg_pipeline.backfill            # dry run: rebuild, check, roll back
+python -m src.bmkg_pipeline.backfill --commit   # keep the result if every check passes
+```
+
+For hourly runs on Windows, create a Task Scheduler task that starts `.venv\Scripts\python.exe`
+with arguments `-m src.bmkg_pipeline.main` and "Start in" set to the repository folder.
 
 ## Running the tests
 
@@ -106,31 +163,62 @@ Database tests run against a throw-away database (`bmkg_test`) that is rebuilt f
 every session, and refuse to run against any database whose name does not end in `_test`.
 Without a reachable PostgreSQL they are skipped locally; in CI they must run.
 
+## Operating it
+
+| Symptom | Meaning | Action |
+|---|---|---|
+| Run `failed`, `failed_feeds` filled | BMKG unreachable for that feed | Usually fixed by the next run; check the log if it repeats |
+| `Load failed` in the log | Database down or rejecting data | Raw is already saved: fix, then backfill |
+| Quality warning: event time with more than one row | Possibly a revised position | Compare the rows; review the business key |
+| Quality warning: records quarantined | Bad data or a format change | Read `reasons` in `quarantine` |
+| No rows in `pipeline_runs` for hours | Machine or database was off | Start it, then backfill |
+
+## What broke, and what it taught
+
+The first business key analysis concluded that the three feeds agreed on everything except the
+region text. An end-to-end test later reported "1 updated" although nothing had been revised: one
+feed never sends the tsunami potential, so its empty value could replace a real one. The `MERGE`
+now takes the first non-empty value and never overwrites a stored one with nothing. The lesson:
+a conclusion covers only the fields that were actually checked, and an odd counter is worth
+chasing. Details in [NOTES.md](NOTES.md).
+
+## Known limitations
+
+- Scheduling depends on a laptop being on; gaps appear when it is off.
+- No active alerting yet, and a pipeline that does not run at all cannot report itself.
+- A revised event **time** would create a second row and is not detected automatically.
+- HTTP 429 is not retried; raw files are not written atomically; the log file is not rotated.
+- Configuration requires a `.env` file, which has to change before running in a container.
+
 ## Project structure
 
 ```
 .
-├── src/bmkg_pipeline/     # one module per pipeline step
-│   ├── main.py            # orchestrates a single run
-│   ├── config.py          # configuration from environment variables
-│   ├── logging_setup.py   # structured logging
-│   ├── extract.py land.py validate.py transform.py load.py
-├── sql/                   # DDL for the target and quarantine tables
-├── tests/
-├── data/raw/              # local raw zone (git-ignored)
-├── docker-compose.yml     # local PostgreSQL
-├── requirements.txt
-├── .env.example
-├── DECISIONS.md           # every design choice, with its trade-off
-└── NOTES.md               # problems hit along the way
+├── src/bmkg_pipeline/       # one module per step
+│   ├── main.py              # orchestrates a single run
+│   ├── config.py            # configuration from .env
+│   ├── logging_setup.py     # console and file logging
+│   ├── extract.py  land.py  validate.py  transform.py
+│   ├── process.py           # validate + transform, shared by live runs and backfill
+│   ├── load.py              # staging + MERGE, quarantine
+│   ├── monitor.py           # quality checks and run history
+│   └── backfill.py          # rebuild the tables from raw
+├── sql/                     # schema (numbered files) and analysis queries
+├── tests/                   # unit, integration, end to end
+├── docs/                    # business key analysis
+├── scripts/                 # loader for the analysis tables
+├── .github/workflows/       # CI
+├── data/raw/                # local raw zone (git-ignored)
+├── docker-compose.yml       # local PostgreSQL
+├── requirements.txt  requirements-dev.txt  pytest.ini  .env.example
+├── DECISIONS.md             # every design choice, with its trade-off
+└── NOTES.md                 # problems hit along the way
 ```
 
 ## Data source
 
 Earthquake data is provided by **BMKG (Badan Meteorologi, Klimatologi, dan Geofisika)** through
 their public Open Data service: <https://data.bmkg.go.id/>
-
-Endpoints used:
 
 | Endpoint | Contents |
 |---|---|

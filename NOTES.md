@@ -40,6 +40,24 @@ clause (for example a unique constraint on identifying fields), and test that it
 revision of the source data. Record the outcome in DECISIONS.md.
 
 **Resolved 2026-11-29:** business key = (`event_time_utc`, `latitude`, `longitude`), DECISIONS.md
-no. 22. Evidence from 13 days of snapshots in `docs/business_key_analysis.md`. No revision was
-observed in that period, so "survives a revision" is covered by a post-load duplicate check rather
+no. 22. Evidence from 13 days of snapshots in `docs/business_key_analysis.md`. No revision of the
+key fields was observed in that period, so "survives a revision" is covered by a post-load duplicate check rather
 than by observation.
+
+---
+
+## 2026-12-04 — A load reported "1 updated" although nothing had been revised
+
+**Context:** end-to-end test of `main.py` with the same BMKG payloads loaded twice, then with one
+record altered.
+
+**Cause:** `gempadirasakan` never sends `Potensi`. The feed priority picked its row over
+`autogempa`, so an empty tsunami potential could replace a real value, and the value flipped when the
+chosen feed changed. The business key analysis had claimed feeds were identical apart from
+`Wilayah`, but never checked `Potensi`.
+
+**Fix:** the `MERGE` takes the first non-empty potential across feeds and never overwrites a stored
+value with NULL (DECISIONS.md no. 40); analysis document and queries corrected.
+
+**Lesson:** an unexpected counter in a log is worth investigating, and a conclusion covers only the
+fields that were actually checked.

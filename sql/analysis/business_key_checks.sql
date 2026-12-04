@@ -13,10 +13,10 @@ GROUP BY feed
 ORDER BY feed;
 
 
--- Check 1 - stability of the other fields: for the same DateTime, did BMKG ever change
+-- Check 1 - stability of the measured fields: for the same DateTime, did BMKG ever change
 -- magnitude, depth or coordinates? All feeds are combined on purpose: the key must hold
--- across feeds, since they all load into one table.
--- Expected: 0 rows (no field ever changed).
+-- across feeds, since they all load into one table. "Potensi" is NOT covered here: see check 5.
+-- Expected: 0 rows (none of these three fields ever changed).
 SELECT
     date_time,
     count(DISTINCT magnitude)   AS n_magnitude,
@@ -80,9 +80,9 @@ FROM pairs AS p
 ORDER BY seen_together, time_gap;               -- candidates for a revision (false) first
 
 
--- Check 4 - consistency across feeds: an earthquake seen in several feeds has the same values.
--- Covered by check 1, which already combines all feeds; this query shows how many earthquakes
--- appear in more than one feed. Only the "Wilayah" wording differs between feeds.
+-- Check 4 - consistency across feeds: an earthquake seen in several feeds has the same magnitude,
+-- depth and coordinates (covered by check 1, which already combines all feeds). This query shows
+-- how many earthquakes appear in more than one feed. "Wilayah" wording and "Potensi" do differ.
 SELECT n_feeds, count(*) AS earthquakes
 FROM (
     SELECT date_time, count(DISTINCT feed) AS n_feeds
@@ -91,6 +91,34 @@ FROM (
 ) AS t
 GROUP BY n_feeds
 ORDER BY n_feeds;
+
+
+-- Check 5a - "Potensi" (tsunami potential): which feeds carry it?
+-- Observed: gempadirasakan never does (0 of 2,460); the other two always do.
+SELECT feed, count(*) AS records, count(potensi) AS with_potensi
+FROM analysis_records
+GROUP BY feed
+ORDER BY feed;
+
+
+-- Check 5b - did "Potensi" change over time within one feed?
+-- Observed: 3 earthquakes in autogempa.
+SELECT feed, date_time, count(DISTINCT potensi) AS versions
+FROM analysis_records
+GROUP BY feed, date_time
+HAVING count(DISTINCT potensi) > 1
+ORDER BY date_time;
+
+
+-- Check 5c - earthquakes whose non-empty "Potensi" differs between rows (count ignores NULL).
+-- Observed: 5.
+SELECT count(*) AS earthquakes_with_differing_potensi
+FROM (
+    SELECT date_time
+    FROM analysis_records
+    GROUP BY date_time
+    HAVING count(DISTINCT potensi) > 1
+) AS t;
 
 
 -- Detail helper - inspect one pair from check 3 (replace the two DateTimes).

@@ -44,7 +44,20 @@ the same earthquake reported by two different feeds.
 | 1 | For the same `DateTime`, did magnitude, depth or coordinates ever change? | **No.** 0 of 80 earthquakes changed |
 | 2 | Does one snapshot ever list the same `DateTime` twice (or two earthquakes share one)? | **No.** 0 rows |
 | 3 | Was `DateTime` itself ever revised? | **No.** 20 pairs of earthquakes less than 10 minutes apart; all 20 appeared together in the same snapshot, so all are distinct events |
-| 4 | Are values identical when one earthquake appears in several feeds? | **Yes**, except the free-text `Wilayah` wording. 31 of 80 earthquakes appeared in 2 or 3 feeds |
+| 4 | Are values identical when one earthquake appears in several feeds? | Magnitude, depth and coordinates: **yes** (31 of 80 earthquakes appeared in 2 or 3 feeds). `Wilayah` wording and `Potensi`: **no** (check 5) |
+| 5 | How does `Potensi` (tsunami potential) behave? | `gempadirasakan` **never** sends it (0 of 2,460 records). Values differ between `autogempa` and `gempaterkini` for 5 earthquakes, and for 3 earthquakes the value in `autogempa` **changed over time** |
+
+### Correction (2026-12-04)
+
+The first version of this analysis stated that all values except `Wilayah` were identical across
+feeds, and that no revision of any kind was observed. Both statements were wrong for `Potensi`:
+checks 1 and 4 never looked at that field. The gap surfaced during an end-to-end test of the load,
+which reported an update although no earthquake had been revised.
+
+Effect and fix: the feed priority could choose a `gempadirasakan` row and so store an empty tsunami
+potential although another feed had a value. The `MERGE` now takes the first non-empty value across
+feeds, and an empty value never overwrites a stored one (DECISIONS.md no. 40). The business key is
+not affected, since it uses only event time and coordinates.
 
 ### How check 3 works
 
@@ -63,8 +76,11 @@ exact same coordinates (`-8.17,120.51`).
 - `DateTime` was both **stable** and **unique** over the period, at full precision (seconds).
 - Distinct earthquakes can be **seconds apart and at the same coordinates**, so the key must not
   round the timestamp, and coordinates alone cannot identify an event.
-- No revision of any kind was observed, so how BMKG publishes a revision is still **unknown**.
-  The design must not depend on it.
+- No revision of event time, coordinates, magnitude or depth was observed, so how BMKG publishes
+  such a revision is still **unknown**. The design must not depend on it.
+- `Potensi` does change (check 5): the load must treat it as a value that can be updated, and that
+  some feeds simply do not carry.
+- Lesson: a conclusion covers only the fields that were actually checked.
 
 ## Limitations
 

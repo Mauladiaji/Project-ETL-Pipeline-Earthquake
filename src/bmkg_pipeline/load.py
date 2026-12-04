@@ -56,26 +56,39 @@ MERGE INTO earthquakes AS t
 USING (
     -- One row per earthquake: several feeds can report the same one in a single run.
     -- Keep the most authoritative feed so the choice is the same on every run.
-    SELECT DISTINCT ON (event_time_utc, latitude, longitude) *
-    FROM stg_earthquakes
-    ORDER BY event_time_utc, latitude, longitude,
-             CASE source_feed
-                 WHEN 'gempaterkini'   THEN 1
-                 WHEN 'gempadirasakan' THEN 2
-                 ELSE 3                         -- autogempa
-             END
+    -- Exception: "gempadirasakan" never sends a tsunami potential, so that column takes the first
+    -- non-empty value across the feeds (in the same priority order).
+    SELECT DISTINCT ON (event_time_utc, latitude, longitude)
+           event_time_utc, latitude, longitude, magnitude, depth_km, region,
+           first_value(tsunami_potential) OVER (
+               PARTITION BY event_time_utc, latitude, longitude
+               ORDER BY (tsunami_potential IS NULL), feed_priority
+           ) AS tsunami_potential,
+           source_feed, ingested_at
+    FROM (
+        SELECT *,
+               CASE source_feed
+                   WHEN 'gempaterkini'   THEN 1
+                   WHEN 'gempadirasakan' THEN 2
+                   ELSE 3                       -- autogempa
+               END AS feed_priority
+        FROM stg_earthquakes
+    ) AS staged
+    ORDER BY event_time_utc, latitude, longitude, feed_priority
 ) AS s
 ON  t.event_time_utc = s.event_time_utc
 AND t.latitude       = s.latitude
 AND t.longitude      = s.longitude
--- Update only when a measured value changed. IS DISTINCT FROM also catches changes from or to NULL.
--- ingested_at, source_feed and region are left out: they would make every row look "changed".
+-- Update only when a value changed. IS DISTINCT FROM also catches a change from NULL to a value.
+-- An empty tsunami potential never overwrites a stored one (COALESCE): it only means that the feed
+-- carrying the value has moved on. ingested_at, source_feed and region are left out: they would
+-- make every row look "changed".
 WHEN MATCHED AND (t.magnitude, t.depth_km, t.tsunami_potential)
-       IS DISTINCT FROM (s.magnitude, s.depth_km, s.tsunami_potential)
+       IS DISTINCT FROM (s.magnitude, s.depth_km, COALESCE(s.tsunami_potential, t.tsunami_potential))
     THEN UPDATE SET
         magnitude         = s.magnitude,
         depth_km          = s.depth_km,
-        tsunami_potential = s.tsunami_potential
+        tsunami_potential = COALESCE(s.tsunami_potential, t.tsunami_potential)
 WHEN NOT MATCHED
     THEN INSERT (
         event_time_utc, latitude, longitude, magnitude, depth_km,
@@ -96,6 +109,7 @@ def connect(cfg: Config) -> psycopg.Connection:
         dbname=cfg.postgres_db,
         user=cfg.postgres_user,
         password=cfg.postgres_password,
+        connect_timeout=10,  # seconds; without it a run can hang for minutes when the database is down
     )
 
 

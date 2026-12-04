@@ -3,9 +3,12 @@ import logging
 import sys
 from datetime import datetime, timezone
 
+import psycopg
+
 from .config import REPO_ROOT, load_config
 from .extract import VALID_FEEDS, ExtractError, fetch_feed
 from .land import land_raw
+from .load import connect, load_earthquakes, load_quarantine
 from .logging_setup import setup_logging
 from .transform import transform_record
 from .validate import validate_record
@@ -24,9 +27,9 @@ def _records_of(payload: dict) -> list[dict]:
 
 
 def main() -> int:
-    """Run one pipeline cycle and return a process exit code (0 = every feed was fetched and landed).
+    """Run one pipeline cycle and return a process exit code.
 
-    Extract, land, validate and transform are wired; load comes later.
+    0 = every feed was fetched and landed and the run was loaded into the database; 1 otherwise.
     """
     # Load the configuration once, outside any try: a broken .env should stop the run
     # immediately instead of failing the same way for every feed.
@@ -59,41 +62,64 @@ def main() -> int:
 
     # Phase 2 - validate and transform. It runs after ALL feeds are landed, so a bug or a
     # structure change here can never cost us raw data; the raw files allow a replay.
-    total_valid = total_rejected = 0
+    rows = []      # typed rows of ALL feeds, loaded in one MERGE
+    rejected = []  # rejected records of all feeds, for the quarantine table
     for feed_name, payload in landed.items():
-        rows = []  # typed rows, handed to load once it exists
-        rejected = 0
         records = _records_of(payload)
+        valid_before, rejected_before = len(rows), len(rejected)
         for record in records:
             reasons = validate_record(record)
             if reasons:
-                # Not lost: the raw file still holds the record. The reasons go to the log
-                # until a quarantine table exists.
-                rejected += 1
                 logger.warning(
                     "Rejected record from '%s' (DateTime=%s): %s",
                     feed_name, record.get("DateTime"), "; ".join(reasons),
                 )
+                rejected.append({
+                    "source_feed": feed_name,
+                    "ingested_at": ingested_at,
+                    "record": record,
+                    "reasons": reasons,
+                })
             else:
                 rows.append(transform_record(record, feed_name, ingested_at))
 
-        total_valid += len(rows)
-        total_rejected += rejected
         logger.info(
-            "Feed '%s': %d records, %d valid, %d rejected", feed_name, len(records), len(rows), rejected
+            "Feed '%s': %d records, %d valid, %d rejected",
+            feed_name, len(records), len(rows) - valid_before, len(rejected) - rejected_before,
+        )
+
+    # Phase 3 - load. All feeds go in together: the MERGE picks one row per earthquake across
+    # feeds (feed priority, DECISIONS.md no. 38).
+    load_failed = False
+    try:
+        with connect(cfg) as conn:
+            counts = load_earthquakes(conn, rows)
+            quarantined = load_quarantine(conn, rejected)
+    except psycopg.Error:
+        # Database down or rejecting the data. Nothing is lost: the raw files are already
+        # saved and can be replayed. The run is still reported as failed.
+        logger.exception("Load failed; raw files are kept for replay")
+        load_failed = True
+    else:
+        logger.info(
+            "Load finished: %d inserted, %d updated, %d unchanged, %d quarantined",
+            counts["inserted"], counts["updated"], counts["unchanged"], quarantined,
         )
 
     # One summary line per run: this is the line to look for in the log.
+    failed = bool(failed_feeds) or load_failed
     succeeded = len(VALID_FEEDS) - len(failed_feeds)
-    log = logger.error if failed_feeds else logger.info
+    log = logger.error if failed else logger.info
     log(
-        "Pipeline run finished: %d succeeded, %d failed %s; %d valid records, %d rejected",
-        succeeded, len(failed_feeds), failed_feeds, total_valid, total_rejected,
+        "Pipeline run finished: %d succeeded, %d failed %s; %d valid records, %d rejected; load %s",
+        succeeded, len(failed_feeds), failed_feeds, len(rows), len(rejected),
+        "FAILED" if load_failed else "ok",
     )
 
     # The exit code is the report to the scheduler: non-zero when a feed could not be
-    # fetched or landed. Rejected records are a data-quality signal, not a failed run.
-    return 1 if failed_feeds else 0
+    # fetched or landed, or the load failed. Rejected records are a data-quality signal,
+    # not a failed run.
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

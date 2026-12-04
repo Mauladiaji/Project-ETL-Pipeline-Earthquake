@@ -10,20 +10,9 @@ from .extract import VALID_FEEDS, ExtractError, fetch_feed
 from .land import land_raw
 from .load import connect, load_earthquakes, load_quarantine
 from .logging_setup import setup_logging
-from .transform import transform_record
-from .validate import validate_record
+from .process import process_run
 
 logger = logging.getLogger(__name__)
-
-
-def _records_of(payload: dict) -> list[dict]:
-    """Return the earthquake records of a feed payload as a list.
-
-    Most feeds hold a list of records, but "autogempa" holds a single object.
-    A KeyError here means BMKG changed the structure: let it surface (fail hard).
-    """
-    records = payload["Infogempa"]["gempa"]
-    return records if isinstance(records, list) else [records]
 
 
 def main() -> int:
@@ -62,31 +51,14 @@ def main() -> int:
 
     # Phase 2 - validate and transform. It runs after ALL feeds are landed, so a bug or a
     # structure change here can never cost us raw data; the raw files allow a replay.
-    rows = []      # typed rows of ALL feeds, loaded in one MERGE
-    rejected = []  # rejected records of all feeds, for the quarantine table
-    for feed_name, payload in landed.items():
-        records = _records_of(payload)
-        valid_before, rejected_before = len(rows), len(rejected)
-        for record in records:
-            reasons = validate_record(record)
-            if reasons:
-                logger.warning(
-                    "Rejected record from '%s' (DateTime=%s): %s",
-                    feed_name, record.get("DateTime"), "; ".join(reasons),
-                )
-                rejected.append({
-                    "source_feed": feed_name,
-                    "ingested_at": ingested_at,
-                    "record": record,
-                    "reasons": reasons,
-                })
-            else:
-                rows.append(transform_record(record, feed_name, ingested_at))
-
-        logger.info(
-            "Feed '%s': %d records, %d valid, %d rejected",
-            feed_name, len(records), len(rows) - valid_before, len(rejected) - rejected_before,
+    rows, rejected, stats = process_run(landed, ingested_at)
+    for item in rejected:
+        logger.warning(
+            "Rejected record from '%s' (DateTime=%s): %s",
+            item["source_feed"], item["record"].get("DateTime"), "; ".join(item["reasons"]),
         )
+    for feed_name, total, valid, rejected_count in stats:
+        logger.info("Feed '%s': %d records, %d valid, %d rejected", feed_name, total, valid, rejected_count)
 
     # Phase 3 - load. All feeds go in together: the MERGE picks one row per earthquake across
     # feeds (feed priority, DECISIONS.md no. 38).

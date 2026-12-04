@@ -10,6 +10,7 @@ from .extract import VALID_FEEDS, ExtractError, fetch_feed
 from .land import land_raw
 from .load import connect, load_earthquakes, load_quarantine
 from .logging_setup import setup_logging
+from .monitor import check_quality, record_run
 from .process import process_run
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ def main() -> int:
     # Phase 3 - load. All feeds go in together: the MERGE picks one row per earthquake across
     # feeds (feed priority, DECISIONS.md no. 38).
     load_failed = False
+    counts = {"inserted": None, "updated": None, "unchanged": None}
     try:
         with connect(cfg) as conn:
             counts = load_earthquakes(conn, rows)
@@ -78,8 +80,31 @@ def main() -> int:
             counts["inserted"], counts["updated"], counts["unchanged"], quarantined,
         )
 
+    # Phase 4 - observe: check the data, then record the run. A separate connection, so a failed
+    # load can still be recorded when the database itself is reachable.
+    record_failed = False
+    try:
+        with connect(cfg) as conn:
+            warnings = [] if load_failed else check_quality(conn, len(rejected))
+            for warning in warnings:
+                logger.warning("Data quality: %s", warning)
+            record_run(conn, {
+                "started_at": ingested_at,
+                "status": "failed" if failed_feeds or load_failed else "ok",
+                "failed_feeds": failed_feeds,
+                "valid_records": len(rows),
+                "rejected_records": len(rejected),
+                "inserted": counts["inserted"],
+                "updated": counts["updated"],
+                "unchanged": counts["unchanged"],
+                "quality_warnings": warnings,
+            })
+    except psycopg.Error:
+        logger.exception("Could not check or record the run")
+        record_failed = True
+
     # One summary line per run: this is the line to look for in the log.
-    failed = bool(failed_feeds) or load_failed
+    failed = bool(failed_feeds) or load_failed or record_failed
     succeeded = len(VALID_FEEDS) - len(failed_feeds)
     log = logger.error if failed else logger.info
     log(
@@ -89,8 +114,8 @@ def main() -> int:
     )
 
     # The exit code is the report to the scheduler: non-zero when a feed could not be
-    # fetched or landed, or the load failed. Rejected records are a data-quality signal,
-    # not a failed run.
+    # fetched or landed, or the database step failed. Rejected records and quality warnings
+    # are signals about the data, not a failed run.
     return 1 if failed else 0
 
 

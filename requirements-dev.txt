@@ -1,0 +1,4 @@
+# Development and CI dependencies (not needed to run the pipeline).
+-r requirements.txt
+
+pytest==9.2.0             # test runner

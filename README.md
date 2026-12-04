@@ -1,9 +1,13 @@
 # BMKG Earthquake Pipeline
 
+[![tests](https://github.com/Mauladiaji/Project-ETL-Pipeline-Earthquake/actions/workflows/tests.yml/badge.svg)](https://github.com/Mauladiaji/Project-ETL-Pipeline-Earthquake/actions/workflows/tests.yml)
+
 An hourly data pipeline that builds a permanent, deduplicated history of Indonesian earthquakes
 from a public source that only ever exposes the latest 15 events.
 
-> **Status:** in progress — local development environment set up; pipeline steps not yet implemented.
+> **Status:** in progress. The pipeline runs hourly on a local setup (Python + PostgreSQL in
+> Docker): extract, land, validate, transform, idempotent load, quality checks and backfill.
+> Not yet done: containerising the pipeline and deploying it to GCP.
 
 ## The problem
 
@@ -83,6 +87,24 @@ pip install -r requirements.txt
 # 4. Run one pipeline cycle
 python -m src.bmkg_pipeline.main
 ```
+
+## Running the tests
+
+```bash
+docker compose up -d                  # database tests need PostgreSQL
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+| Layer | Folder | What it covers |
+|---|---|---|
+| Unit | `tests/unit` | Validation, transformation, retry policy, raw zone, configuration. No database, no network |
+| Integration | `tests/integration` | Idempotent `MERGE`, revisions, quarantine, backfill safety checks, quality checks |
+| End to end | `tests/e2e` | Whole runs of `main`, with only BMKG faked |
+
+Database tests run against a throw-away database (`bmkg_test`) that is rebuilt from `sql/` on
+every session, and refuse to run against any database whose name does not end in `_test`.
+Without a reachable PostgreSQL they are skipped locally; in CI they must run.
 
 ## Project structure
 

@@ -1,0 +1,45 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine   # same version as docker-compose.yml
+        env:
+          POSTGRES_USER: bmkg_ci
+          POSTGRES_PASSWORD: ci-only-password   # throw-away database that exists only during the job
+          POSTGRES_DB: bmkg
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bmkg_ci -d bmkg"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: bmkg_ci
+      POSTGRES_PASSWORD: ci-only-password
+      POSTGRES_TEST_DB: bmkg_test
+      REQUIRE_DB: "1"               # in CI a missing database must fail, not skip
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest

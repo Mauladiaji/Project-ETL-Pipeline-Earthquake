@@ -4,6 +4,7 @@ import psycopg
 import pytest
 
 from src.bmkg_pipeline import main as pipeline
+from src.bmkg_pipeline import warehouse
 from src.bmkg_pipeline.extract import ExtractError
 from tests.helpers import payload, record
 
@@ -61,6 +62,6 @@ def test_database_down_fails_the_run_but_keeps_raw(run_pipeline, monkeypatch):
     def unreachable(cfg):
         raise psycopg.OperationalError("database is down")
 
-    monkeypatch.setattr(pipeline, "connect", unreachable)
+    monkeypatch.setattr(warehouse, "connect", unreachable)
     exit_code, raw_files = run_pipeline(feeds())
     assert (exit_code, len(raw_files)) == (1, 3)

@@ -3,15 +3,12 @@ import logging
 import sys
 from datetime import datetime, timezone
 
-import psycopg
-
 from .config import REPO_ROOT, load_config
 from .extract import VALID_FEEDS, ExtractError, fetch_feed
 from .land import land_raw
-from .load import connect, load_earthquakes, load_quarantine
 from .logging_setup import setup_logging
-from .monitor import check_quality, record_run
 from .process import process_run
+from .warehouse import LoadError, open_warehouse
 
 logger = logging.getLogger(__name__)
 
@@ -66,10 +63,10 @@ def main() -> int:
     load_failed = False
     counts = {"inserted": None, "updated": None, "unchanged": None}
     try:
-        with connect(cfg) as conn:
-            counts = load_earthquakes(conn, rows)
-            quarantined = load_quarantine(conn, rejected)
-    except psycopg.Error:
+        with open_warehouse(cfg) as warehouse:
+            counts = warehouse.load_earthquakes(rows)
+            quarantined = warehouse.load_quarantine(rejected)
+    except LoadError:
         # Database down or rejecting the data. Nothing is lost: the raw files are already
         # saved and can be replayed. The run is still reported as failed.
         logger.exception("Load failed; raw files are kept for replay")
@@ -84,11 +81,11 @@ def main() -> int:
     # load can still be recorded when the database itself is reachable.
     record_failed = False
     try:
-        with connect(cfg) as conn:
-            warnings = [] if load_failed else check_quality(conn, len(rejected))
+        with open_warehouse(cfg) as warehouse:
+            warnings = [] if load_failed else warehouse.check_quality(len(rejected))
             for warning in warnings:
                 logger.warning("Data quality: %s", warning)
-            record_run(conn, {
+            warehouse.record_run({
                 "started_at": ingested_at,
                 "status": "failed" if failed_feeds or load_failed else "ok",
                 "failed_feeds": failed_feeds,
@@ -99,7 +96,7 @@ def main() -> int:
                 "unchanged": counts["unchanged"],
                 "quality_warnings": warnings,
             })
-    except psycopg.Error:
+    except LoadError:
         logger.exception("Could not check or record the run")
         record_failed = True
 

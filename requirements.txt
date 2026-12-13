@@ -5,3 +5,5 @@
 requests==2.34.2          # HTTP client for the BMKG JSON feeds (step 1: extract)
 psycopg[binary]==3.3.8    # PostgreSQL driver; [binary] ships prebuilt wheels (step 5: load)
 python-dotenv==1.2.4      # Load configuration from .env into environment variables
+google-cloud-bigquery==3.47.2  # BigQuery client, used when WAREHOUSE=bigquery
+google-cloud-storage==3.18.1   # Raw zone in Cloud Storage, used when RAW_DATA_DIR is gs://

@@ -47,7 +47,7 @@ SETTINGS = {
 @pytest.fixture
 def env_file(tmp_path, monkeypatch):
     """Point load_config at a temporary .env and keep the real environment untouched."""
-    for name in SETTINGS:
+    for name in [*SETTINGS, "WAREHOUSE", "GCP_PROJECT", "BQ_DATASET"]:
         monkeypatch.setenv(name, "placeholder")  # remembers the original state for teardown
         monkeypatch.delenv(name)
 
@@ -88,3 +88,25 @@ def test_environment_variable_wins_over_the_env_file(env_file, monkeypatch):
     env_file()
     monkeypatch.setenv("POSTGRES_HOST", "postgres")
     assert config.load_config().postgres_host == "postgres"
+
+
+def test_bigquery_needs_no_postgres_settings_and_keeps_the_gs_address(env_file):
+    env_file(
+        WAREHOUSE="bigquery", GCP_PROJECT="my-project", BQ_DATASET="bmkg", RAW_DATA_DIR="gs://my-bucket",
+        POSTGRES_HOST=None, POSTGRES_PORT=None, POSTGRES_DB=None, POSTGRES_USER=None, POSTGRES_PASSWORD=None,
+    )
+    cfg = config.load_config()
+    assert (cfg.warehouse, cfg.gcp_project, cfg.bq_dataset) == ("bigquery", "my-project", "bmkg")
+    assert cfg.raw_data_dir == "gs://my-bucket"  # not turned into a local path
+
+
+def test_bigquery_without_a_project_fails_fast(env_file):
+    env_file(WAREHOUSE="bigquery", BQ_DATASET="bmkg")
+    with pytest.raises(KeyError):
+        config.load_config()
+
+
+def test_unknown_warehouse_is_refused(env_file):
+    env_file(WAREHOUSE="bigqeury")
+    with pytest.raises(ValueError):
+        config.load_config()

@@ -1,4 +1,4 @@
-﻿"""Loads and validates configuration from environment variables (.env)."""
+﻿"""Loads and validates configuration from environment variables (optionally filled from .env)."""
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,12 +24,15 @@ class Config:
 
 
 def load_config() -> Config:
-    """Read .env once and return a validated Config object."""
-    # load_dotenv returns False when the file is missing -> fail loudly.
-    if not load_dotenv(dotenv_path=ENV_PATH):
-        raise FileNotFoundError(f".env not found: {ENV_PATH}")
+    """Read the settings from environment variables and return a Config object.
 
-    # os.environ[...] raises KeyError if a variable is missing (fail fast).
+    A local .env file fills in variables that are not already set. It is optional: in a container
+    or on a server the platform provides the variables (DECISIONS.md no. 51).
+    """
+    # Does nothing when there is no .env file; existing environment variables win.
+    load_dotenv(dotenv_path=ENV_PATH)
+
+    # os.environ[...] raises KeyError with the variable name if one is missing (fail fast).
     postgres_host = os.environ["POSTGRES_HOST"]
     postgres_port = int(os.environ["POSTGRES_PORT"])  # .env values are text
     postgres_db = os.environ["POSTGRES_DB"]

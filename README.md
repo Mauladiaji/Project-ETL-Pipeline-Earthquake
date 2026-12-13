@@ -5,8 +5,13 @@
 An hourly data pipeline that builds a **permanent, deduplicated history of Indonesian earthquakes**
 from a public source that only ever exposes the latest events.
 
-> **Status:** in progress. The pipeline runs hourly on a local setup (Python + PostgreSQL in
-> Docker). Containerising it and deploying to GCP are the next steps.
+> **Status:** in progress. The pipeline runs hourly on a local setup and can be run entirely in
+> Docker. Deploying to GCP is the next step.
+
+```bash
+cp .env.example .env                        # set a local password
+docker compose run --rm --build pipeline    # database, tables and one pipeline run
+```
 
 ## The problem
 
@@ -32,7 +37,8 @@ The pipeline's value is that it **creates history the source does not keep**.
 | Replay and backfill | Raw responses are kept untouched; tables can be rebuilt from them | 270 runs replayed into 104 earthquakes (4 Dec 2026) |
 | Safe destructive operations | Backfill runs in one transaction, as a dry run by default, and commits only if its checks pass | [`backfill.py`](src/bmkg_pipeline/backfill.py) |
 | Data quality | Invalid records go to a quarantine table with reasons; checks run after each load | `quarantine`, `pipeline_runs` |
-| Testing | Unit, integration and end-to-end tests on every push | 76 tests, GitHub Actions |
+| Testing | Unit, integration and end-to-end tests, plus an image build, on every push | 77 tests, GitHub Actions |
+| Packaging | One-shot, non-root container; configuration from environment variables, no secret in the image | [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml) |
 | Decisions | Every choice recorded with its alternative and trade-off | [DECISIONS.md](DECISIONS.md) |
 
 ## Architecture
@@ -99,7 +105,29 @@ raw data. One failing feed does not stop the others, but the run exits with code
 
 ## How to run
 
-Requirements: Python 3.12 and Docker.
+### Everything in Docker
+
+Requirement: Docker.
+
+```bash
+cp .env.example .env                        # set a local password
+docker compose run --rm --build pipeline
+```
+
+This starts PostgreSQL, applies `sql/0*.sql`, runs one pipeline cycle and exits with the pipeline's
+exit code. Raw responses stay in `data/raw/` on your machine, the tables in a Docker volume. Each run
+calls BMKG once per feed; please do not run it in a tight loop. To rebuild the tables from raw:
+
+```bash
+docker compose run --rm pipeline python -m src.bmkg_pipeline.backfill            # dry run
+docker compose run --rm pipeline python -m src.bmkg_pipeline.backfill --commit
+```
+
+On Linux, `data/raw/` must be writable by UID 1000.
+
+### Development setup (Python on the host)
+
+Requirements: Python 3.12 and Docker (for PostgreSQL).
 
 ```bash
 # 1. Configuration
@@ -188,7 +216,8 @@ chasing. Details in [NOTES.md](NOTES.md).
 - No active alerting yet, and a pipeline that does not run at all cannot report itself.
 - A revised event **time** would create a second row and is not detected automatically.
 - HTTP 429 is not retried; raw files are not written atomically; the log file is not rotated.
-- Configuration requires a `.env` file, which has to change before running in a container.
+- The scheduled run uses the local virtual environment and working copy, not the container image.
+- `migrate` re-applies every SQL file and keeps no record of what has been applied.
 
 ## Project structure
 
@@ -196,7 +225,7 @@ chasing. Details in [NOTES.md](NOTES.md).
 .
 ├── src/bmkg_pipeline/       # one module per step
 │   ├── main.py              # orchestrates a single run
-│   ├── config.py            # configuration from .env
+│   ├── config.py            # configuration from environment variables (.env optional)
 │   ├── logging_setup.py     # console and file logging
 │   ├── extract.py  land.py  validate.py  transform.py
 │   ├── process.py           # validate + transform, shared by live runs and backfill
@@ -209,7 +238,8 @@ chasing. Details in [NOTES.md](NOTES.md).
 ├── scripts/                 # loader for the analysis tables
 ├── .github/workflows/       # CI
 ├── data/raw/                # local raw zone (git-ignored)
-├── docker-compose.yml       # local PostgreSQL
+├── Dockerfile  .dockerignore
+├── docker-compose.yml       # PostgreSQL, migrate and pipeline services
 ├── requirements.txt  requirements-dev.txt  pytest.ini  .env.example
 ├── DECISIONS.md             # every design choice, with its trade-off
 └── NOTES.md                 # problems hit along the way

@@ -76,7 +76,15 @@ def test_missing_setting_fails_fast(env_file):
         config.load_config()
 
 
-def test_missing_env_file_fails(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "ENV_PATH", tmp_path / "nope.env")
-    with pytest.raises(FileNotFoundError):
-        config.load_config()
+def test_environment_variables_are_enough_without_a_env_file(env_file, tmp_path, monkeypatch):
+    env_file()
+    monkeypatch.setattr(config, "ENV_PATH", tmp_path / "nope.env")  # as in a container
+    for name, value in SETTINGS.items():
+        monkeypatch.setenv(name, value)
+    assert config.load_config().postgres_db == "db"
+
+
+def test_environment_variable_wins_over_the_env_file(env_file, monkeypatch):
+    env_file()
+    monkeypatch.setenv("POSTGRES_HOST", "postgres")
+    assert config.load_config().postgres_host == "postgres"

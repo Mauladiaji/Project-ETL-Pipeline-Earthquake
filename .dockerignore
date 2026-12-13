@@ -1,0 +1,7 @@
+# Allow-list: ignore everything, then permit only what the Dockerfile copies. A new file (a secret,
+# a data dump) can then never end up in the image by accident.
+*
+!requirements.txt
+!src/
+**/__pycache__
+**/*.pyc

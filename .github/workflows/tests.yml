@@ -43,3 +43,14 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest
+
+  # Catches a broken Dockerfile, a missing dependency or a secret slipping into the image.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t bmkg-pipeline:ci .
+      - name: The application imports inside the image
+        run: docker run --rm bmkg-pipeline:ci python -c "import src.bmkg_pipeline.main, src.bmkg_pipeline.backfill"
+      - name: No .env in the image, and not running as root
+        run: docker run --rm bmkg-pipeline:ci sh -c 'test ! -e .env && test "$(id -u)" != "0"'

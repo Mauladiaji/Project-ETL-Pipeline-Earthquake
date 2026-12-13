@@ -1,5 +1,11 @@
-# Local PostgreSQL: stand-in for BigQuery during development.
+# Local PostgreSQL (stand-in for BigQuery during development) and the pipeline itself.
 # All settings come from .env (see .env.example); nothing secret lives in this file.
+#
+#   docker compose up -d                        start only the database (venv development, tests)
+#   docker compose run --rm --build pipeline    database + tables + one pipeline run, in containers
+#
+# "migrate" and "pipeline" are in a profile, so a plain `up` never starts them: a pipeline run
+# calls BMKG and writes data, and should only happen on purpose.
 
 services:
   postgres:
@@ -23,6 +29,40 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # One-off job: applies sql/0*.sql in order, then exits. Every file is safe to run again.
+  migrate:
+    image: postgres:17-alpine
+    profiles: [pipeline]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./sql:/sql:ro
+    # $$ so the shell inside the container expands $$f, not Compose.
+    entrypoint: ["sh", "-c", "for f in /sql/0*.sql; do echo applying $$f; psql -v ON_ERROR_STOP=1 -q -f $$f || exit 1; done"]
+
+  pipeline:
+    build: .
+    image: bmkg-pipeline:local
+    profiles: [pipeline]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    env_file: .env          # given to the container at run time, never baked into the image
+    environment:
+      # Inside the Compose network the database is reached by service name on its own port.
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      RAW_DATA_DIR: /app/data/raw
+    volumes:
+      # The raw zone lives on the host: it outlives the container and is shared with local runs.
+      - ./data/raw:/app/data/raw
 
 volumes:
   pgdata:

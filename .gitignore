@@ -30,6 +30,15 @@ data/raw/*
 *.log
 logs/
 
+# --- Terraform: state and plans describe real resources and must never be committed ---
+# (infra/.terraform.lock.hcl IS committed: it pins the provider version.)
+infra/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
+crash.log
+
 # --- Editors & OS ---
 .vscode/
 .idea/

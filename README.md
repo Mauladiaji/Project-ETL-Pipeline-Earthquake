@@ -248,12 +248,13 @@ chasing. Details in [NOTES.md](NOTES.md).
 ## Data source
 
 Earthquake data is provided by **BMKG (Badan Meteorologi, Klimatologi, dan Geofisika)** through
-their public Open Data service: <https://data.bmkg.go.id/>
+their public Open Data service: <https://www.bmkg.go.id/data/gempabumi>
 
 | Endpoint | Contents |
 |---|---|
-| `autogempa.json` | Most recent earthquake (1 record) |
-| `gempaterkini.json` | 15 most recent M5.0+ earthquakes |
-| `gempadirasakan.json` | 15 most recent earthquakes reported as felt |
+| `https://www.bmkg.go.id/publik/gempa` (feed `autogempa`) | Most recent earthquake (1 record) |
+| `https://www.bmkg.go.id/publik/gempa/m5` (feed `gempaterkini`) | 15 most recent M5.0+ earthquakes |
+| `https://www.bmkg.go.id/publik/gempa/dirasakan` (feed `gempadirasakan`) | 15 most recent earthquakes reported as felt |
 
-No API key is required. Please credit BMKG when reusing this data.
+No API key is required. BMKG's terms: credit BMKG as the source wherever the data is shown, and
+stay below 60 requests per minute per IP (this pipeline makes 3 per hour).

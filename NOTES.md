@@ -61,3 +61,24 @@ value with NULL (DECISIONS.md no. 40); analysis document and queries corrected.
 
 **Lesson:** an unexpected counter in a log is worth investigating, and a conclusion covers only the
 fields that were actually checked.
+
+---
+
+## 2026-12-13 — BMKG moved its data addresses, and a false alarm while investigating it
+
+**Context:** a cloud reachability test with `curl` returned `301 Moved Permanently` for
+`data.bmkg.go.id/DataMKG/TEWS/autogempa.json` (with exit code 0).
+
+**What happened:** BMKG moved the feeds to `www.bmkg.go.id/publik/...` and redirects the old
+addresses. Data content and field names are unchanged.
+
+**The false alarm:** the pipeline was first declared broken. Requests had been made with redirects
+disabled, the redirect target was never opened, and a bot-protection page on the documentation site
+was assumed to apply to the data too. The pipeline follows redirects and had kept working.
+
+**Fix:** official addresses configured, path per feed in `extract.py`, redirects logged as warnings
+(DECISIONS.md no. 55).
+
+**Lessons:** reproduce with the real component before declaring an incident; check the content of a
+response, not only the exit code; and the pipeline had followed a redirect silently, so the change
+could have gone unnoticed until the old address disappeared.

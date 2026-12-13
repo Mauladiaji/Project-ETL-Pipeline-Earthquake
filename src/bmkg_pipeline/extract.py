@@ -8,7 +8,15 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRY = 3
 TIMEOUT_SECONDS = 10
-VALID_FEEDS = ("autogempa", "gempaterkini", "gempadirasakan")
+
+# Path of each feed below BMKG_BASE_URL (official addresses, DECISIONS.md no. 55). The feed name,
+# not the path, identifies a feed everywhere else: raw folders, source_feed, logs.
+FEED_PATHS = {
+    "autogempa": "gempa",
+    "gempaterkini": "gempa/m5",
+    "gempadirasakan": "gempa/dirasakan",
+}
+VALID_FEEDS = tuple(FEED_PATHS)
 
 
 class ExtractError(Exception):
@@ -16,7 +24,7 @@ class ExtractError(Exception):
 
 
 def build_feed_url(feed_name: str, base_url: str) -> str:
-    """Return the full URL for a BMKG feed, e.g. 'autogempa' -> '<base_url>/autogempa.json'.
+    """Return the full URL for a BMKG feed, e.g. 'gempaterkini' -> '<base_url>/gempa/m5'.
 
     base_url is passed in by the caller (see config.py) so this function never
     reads the environment itself and can be tested with any URL.
@@ -26,7 +34,7 @@ def build_feed_url(feed_name: str, base_url: str) -> str:
         raise ValueError(f"Unknown feed '{feed_name}'. Valid feeds: {VALID_FEEDS}")
 
     # rstrip("/") avoids a double slash if the base URL ends with "/".
-    return f"{base_url.rstrip('/')}/{feed_name}.json"
+    return f"{base_url.rstrip('/')}/{FEED_PATHS[feed_name]}"
 
 
 def fetch_feed(feed_name: str, base_url: str) -> dict:
@@ -44,6 +52,12 @@ def fetch_feed(feed_name: str, base_url: str) -> dict:
         try:
             response = requests.get(url, timeout=TIMEOUT_SECONDS)
             response.raise_for_status()  # turns 4xx/5xx into requests.HTTPError
+            if response.history:
+                # The source moved. Still works today, but the redirect can be removed any time.
+                logger.warning(
+                    "Feed '%s' was redirected to %s: update BMKG_BASE_URL or FEED_PATHS",
+                    feed_name, response.url,
+                )
             return response.json()
         except requests.HTTPError as exc:
             status = exc.response.status_code

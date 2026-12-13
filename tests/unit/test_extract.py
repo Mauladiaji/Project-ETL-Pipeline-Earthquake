@@ -5,8 +5,10 @@ from src.bmkg_pipeline import extract
 
 
 class FakeResponse:
-    def __init__(self, status=200, body=None, bad_json=False):
+    def __init__(self, status=200, body=None, bad_json=False, redirected_to=None):
         self.status_code, self.body, self.bad_json = status, body, bad_json
+        self.history = ["301"] if redirected_to else []
+        self.url = redirected_to
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -40,8 +42,17 @@ def server(monkeypatch):
     return setup
 
 
-def test_url_is_built_without_double_slash():
-    assert extract.build_feed_url("autogempa", "https://x/TEWS/") == "https://x/TEWS/autogempa.json"
+@pytest.mark.parametrize("feed, path", [
+    ("autogempa", "gempa"), ("gempaterkini", "gempa/m5"), ("gempadirasakan", "gempa/dirasakan"),
+])
+def test_url_is_built_from_the_official_path_without_double_slash(feed, path):
+    assert extract.build_feed_url(feed, "https://x/publik/") == f"https://x/publik/{path}"
+
+
+def test_a_redirect_is_followed_but_warned_about(server, caplog):
+    server(FakeResponse(body={"ok": 1}, redirected_to="https://new.example/gempa"))
+    assert extract.fetch_feed("autogempa", "https://x") == {"ok": 1}
+    assert "redirected to https://new.example/gempa" in caplog.text
 
 
 def test_unknown_feed_is_rejected_before_any_request(server):

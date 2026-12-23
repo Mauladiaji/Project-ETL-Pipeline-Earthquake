@@ -22,7 +22,7 @@ def main() -> int:
     # immediately instead of failing the same way for every feed.
     cfg = load_config()
 
-    setup_logging(cfg.log_level, str(REPO_ROOT / "logs"))
+    setup_logging(cfg.log_level, str(REPO_ROOT / "logs"), cfg.log_format)
     logger.info("Pipeline run started")
 
     # One timestamp for the whole run: it names the raw files and is stored on every row,

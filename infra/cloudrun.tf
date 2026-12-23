@@ -32,6 +32,7 @@ resource "google_cloud_run_v2_job" "pipeline" {
             RAW_DATA_DIR  = "gs://${google_storage_bucket.raw.name}"
             BMKG_BASE_URL = "https://www.bmkg.go.id/publik"
             LOG_LEVEL     = "INFO"
+            LOG_FORMAT    = "json" # one JSON object per line, so Cloud Logging knows each line's severity
           }
           content {
             name  = env.key

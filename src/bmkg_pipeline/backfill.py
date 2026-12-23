@@ -199,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cfg = load_config()
-    setup_logging(cfg.log_level, str(REPO_ROOT / "logs"))
+    setup_logging(cfg.log_level, str(REPO_ROOT / "logs"), cfg.log_format)
     logger.info("Backfill started (%s)", "commit" if args.commit else "dry run")
     try:
         if cfg.warehouse == "bigquery":

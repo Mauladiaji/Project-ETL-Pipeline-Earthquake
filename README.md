@@ -138,6 +138,11 @@ On Linux, `data/raw/` must be writable by UID 1000.
 Requirements: a GCP project with billing, Terraform 1.9+, and Docker.
 
 ```bash
+# once per project: a private, versioned bucket for the Terraform state (bucket names are global;
+# the name is set in infra/versions.tf)
+gcloud storage buckets create gs://bmkg-pipeline-tfstate --location us-central1 --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update gs://bmkg-pipeline-tfstate --versioning
+
 cd infra
 cp terraform.tfvars.example terraform.tfvars   # project id, image tag, alert email
 terraform init && terraform plan -out=plan.tfplan
@@ -242,7 +247,7 @@ chasing. Details in [NOTES.md](NOTES.md).
 - HTTP 429 is not retried; raw files are not written atomically; the log file is not rotated.
 - The scheduled run uses the local virtual environment and working copy, not the container image.
 - `migrate` re-applies every SQL file and keeps no record of what has been applied.
-- Terraform state is a local file; a remote backend with locking is the next step.
+- The bucket that holds the Terraform state is created by hand, once, because a state cannot manage its own container.
 - The `MERGE` rules exist twice (PostgreSQL and BigQuery); CI does not run the BigQuery SQL.
 - Cloud logs carry no severity, so they cannot be filtered by level.
 - Each cloud run spends about a minute starting the container before the code runs (cause not yet identified).

@@ -47,7 +47,7 @@ SETTINGS = {
 @pytest.fixture
 def env_file(tmp_path, monkeypatch):
     """Point load_config at a temporary .env and keep the real environment untouched."""
-    for name in [*SETTINGS, "WAREHOUSE", "GCP_PROJECT", "BQ_DATASET"]:
+    for name in [*SETTINGS, "WAREHOUSE", "GCP_PROJECT", "BQ_DATASET", "LOG_FORMAT"]:
         monkeypatch.setenv(name, "placeholder")  # remembers the original state for teardown
         monkeypatch.delenv(name)
 
@@ -63,6 +63,22 @@ def env_file(tmp_path, monkeypatch):
 def test_relative_raw_dir_is_anchored_to_the_repo(env_file):
     env_file()
     assert Path(config.load_config().raw_data_dir) == config.REPO_ROOT / "data" / "raw"
+
+
+def test_log_format_defaults_to_text(env_file):
+    env_file()
+    assert config.load_config().log_format == "text"
+
+
+def test_log_format_json_is_accepted(env_file):
+    env_file(LOG_FORMAT="json")
+    assert config.load_config().log_format == "json"
+
+
+def test_unknown_log_format_fails_fast(env_file):
+    env_file(LOG_FORMAT="xml")
+    with pytest.raises(ValueError, match="LOG_FORMAT"):
+        config.load_config()
 
 
 def test_password_is_not_printed(env_file):

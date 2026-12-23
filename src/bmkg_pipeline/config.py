@@ -6,6 +6,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .gcs import is_gcs
+from .logging_setup import LOG_FORMATS
 
 # Repo root is two levels above this file: src/bmkg_pipeline/config.py -> repo/
 REPO_ROOT = Path(__file__).parents[2]
@@ -26,6 +27,7 @@ class Config:
     warehouse: str = "postgres"  # "postgres" or "bigquery"
     gcp_project: str = ""
     bq_dataset: str = ""
+    log_format: str = "text"  # "text" for people, "json" for Cloud Logging
 
 
 def load_config() -> Config:
@@ -67,10 +69,15 @@ def load_config() -> Config:
         path = Path(raw_data_dir)
         raw_data_dir = str(path if path.is_absolute() else REPO_ROOT / path)
 
+    log_format = os.environ.get("LOG_FORMAT", "text")
+    if log_format not in LOG_FORMATS:
+        raise ValueError(f"LOG_FORMAT must be one of {list(LOG_FORMATS)}, not {log_format!r}")
+
     return Config(
         bmkg_base_url=os.environ["BMKG_BASE_URL"],
         raw_data_dir=raw_data_dir,
         log_level=os.environ["LOG_LEVEL"],
+        log_format=log_format,
         warehouse=warehouse,
         **settings,
     )

@@ -7,6 +7,7 @@ is checked against the same independent expectation as the PostgreSQL backfill.
 BigQuery cannot lock the tables, so pause the scheduler before running this with --commit.
 """
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from .backfill import _expected_state, _key, _read_payloads, read_runs, state_problems
 from .config import Config
@@ -15,6 +16,9 @@ from .warehouse import open_warehouse
 
 logger = logging.getLogger(__name__)
 
+# Below the HTTP connection pool of the storage client (10), so threads never wait for a connection.
+READ_WORKERS = 8
+
 
 def run(cfg: Config, commit: bool) -> list[str]:
     """Rebuild the BigQuery tables from the raw zone; return the failed checks (empty = success)."""
@@ -22,9 +26,14 @@ def run(cfg: Config, commit: bool) -> list[str]:
     if not runs:
         raise ValueError(f"No raw runs found under {cfg.raw_data_dir}")
 
+    # One network request per raw file: reading them one by one took 10 minutes for 1,700 files.
+    # map() keeps the order of `runs`, which the replay depends on.
+    with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
+        payloads = list(pool.map(_read_payloads, [files for _, files in runs]))
+
     rows, rejected, history = [], [], []
-    for stamp, files in runs:
-        run_rows, run_rejected, _ = process_run(_read_payloads(files), stamp)
+    for (stamp, _), run_payloads in zip(runs, payloads):
+        run_rows, run_rejected, _ = process_run(run_payloads, stamp)
         rows += run_rows
         rejected += run_rejected
         history.append((stamp, run_rows))

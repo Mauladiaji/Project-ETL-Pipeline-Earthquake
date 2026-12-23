@@ -249,7 +249,7 @@ chasing. Details in [NOTES.md](NOTES.md).
 - `migrate` re-applies every SQL file and keeps no record of what has been applied.
 - The bucket that holds the Terraform state is created by hand, once, because a state cannot manage its own container.
 - The `MERGE` rules exist twice (PostgreSQL and BigQuery); CI does not run the BigQuery SQL.
-- Cloud logs carry no severity, so they cannot be filtered by level.
+- Cloud logs carry a severity, but run counts are still inside the message text, not separate fields.
 - Each cloud run spends about a minute starting the container before the code runs (cause not yet identified).
 
 ## Project structure

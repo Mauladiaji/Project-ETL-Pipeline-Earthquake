@@ -5,8 +5,9 @@
 An hourly data pipeline that builds a **permanent, deduplicated history of Indonesian earthquakes**
 from a public source that only ever exposes the latest events.
 
-> **Status:** in progress. The pipeline runs hourly on a local setup and can be run entirely in
-> Docker. Deploying to GCP is the next step.
+> **Status:** running. The same code runs hourly on a local setup (PostgreSQL) and on GCP (Cloud Run Job,
+> Cloud Storage, BigQuery, managed with Terraform). Both run in parallel until early January 2027 so
+> their results can be compared. It can also be run entirely in Docker.
 
 ```bash
 cp .env.example .env                        # set a local password
@@ -34,11 +35,15 @@ The pipeline's value is that it **creates history the source does not keep**.
 |---|---|---|
 | Idempotent load | Staging table plus one `MERGE` on a business key | Re-running the same input changes no rows ([tests](tests/integration/test_load.py)) |
 | Choosing a key without an ID | 13 days of snapshots (80 earthquakes) analysed with SQL before deciding | [Business key analysis](docs/business_key_analysis.md) |
-| Replay and backfill | Raw responses are kept untouched; tables can be rebuilt from them | 270 runs replayed into 104 earthquakes (4 Dec 2026) |
+| Replay and backfill | Raw responses are kept untouched; tables can be rebuilt from them | 569 runs replayed into 146 earthquakes (23 Dec 2026) |
 | Safe destructive operations | Backfill runs in one transaction, as a dry run by default, and commits only if its checks pass | [`backfill.py`](src/bmkg_pipeline/backfill.py) |
 | Data quality | Invalid records go to a quarantine table with reasons; checks run after each load | `quarantine`, `pipeline_runs` |
-| Testing | Unit, integration and end-to-end tests, plus an image build, on every push | 77 tests, GitHub Actions |
+| Testing | Unit, integration and end-to-end tests, plus an image build, on every push | 100 tests (96 run without a cloud account), GitHub Actions |
 | Packaging | One-shot, non-root container; configuration from environment variables, no secret in the image | [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml) |
+| Infrastructure as code | Terraform: APIs, bucket, dataset, tables, job, schedule, alerts; every `apply` follows a reviewed `plan` | [`infra/`](infra/) |
+| Least privilege | The job runs as its own service account: it can create and read raw files but not overwrite or delete them; no key files | [`infra/main.tf`](infra/main.tf) |
+| One code base, two warehouses | `WAREHOUSE=postgres` or `bigquery`; the same validation and business rules behind one interface | [`warehouse.py`](src/bmkg_pipeline/warehouse.py) |
+| Alerting | Email when a run fails or no run succeeds for 3 hours, evaluated outside the pipeline | [`infra/alerts.tf`](infra/alerts.tf) |
 | Decisions | Every choice recorded with its alternative and trade-off | [DECISIONS.md](DECISIONS.md) |
 
 ## Architecture
@@ -66,27 +71,30 @@ flowchart LR
     end
 ```
 
-### Target on GCP (planned, not built yet)
+### Running on GCP (since 23 Dec 2026)
 
 ```mermaid
 flowchart LR
-    CS["Cloud Scheduler"] --> CRJ["Cloud Run Job"]
+    CS["Cloud Scheduler<br/>hourly"] --> CRJ["Cloud Run Job<br/>container image"]
     BMKG[("BMKG Open Data")] --> CRJ
-    CRJ --> GCS[("Cloud Storage<br/>raw zone")]
-    CRJ --> BQ[("BigQuery<br/>staging + MERGE")]
-    CRJ --> LOG["Cloud Logging + alerts"]
-    BQ --> LS["Looker Studio"]
+    CRJ --> GCS[("Cloud Storage<br/>raw zone, write-once")]
+    CRJ --> BQ[("BigQuery<br/>earthquakes, quarantine,<br/>pipeline_runs")]
+    GCS -. "backfill (rebuild)" .-> BQ
+    CRJ -. "run metrics" .-> MON["Cloud Monitoring<br/>email alerts"]
 ```
+
+Looker Studio is not built yet.
+
 
 ## One run, step by step
 
 | # | Step | Module | What it does |
 |---|---|---|---|
 | 1 | Extract | `extract.py` | Calls the 3 feeds (10 s timeout). Timeouts, connection errors, 5xx and non-JSON bodies are tried up to 3 times with exponential backoff; 4xx is not retried |
-| 2 | Land raw | `land.py` | Saves each response as-is to `data/raw/<feed>/<YYYY-MM-DD>/<HHMMSS>Z.json` (UTC ingest time), never overwritten |
+| 2 | Land raw | `land.py` | Saves each response as-is to `<feed>/<YYYY-MM-DD>/<HHMMSS>Z.json` (UTC ingest time) in a local folder (`data/raw/`) or a Cloud Storage bucket, never overwritten |
 | 3 | Validate | `validate.py` | Requires time, coordinates, magnitude and depth; checks ranges, region and that the time is not in the future |
 | 4 | Transform | `transform.py` | Uses the ISO 8601 UTC `DateTime`, splits coordinates, turns `"10 km"` into a number, blank text into `NULL` |
-| 5 | Load | `load.py` | One `MERGE` on `(event_time_utc, latitude, longitude)`: insert new, update revised, skip unchanged |
+| 5 | Load | `load.py`, `load_bigquery.py` | One `MERGE` on `(event_time_utc, latitude, longitude)`: insert new, update revised, skip unchanged. The PostgreSQL and BigQuery versions follow the same rules |
 | 6 | Observe | `monitor.py` | Runs quality checks, records the run in `pipeline_runs`, sets the exit code |
 
 All feeds are landed **before** any processing, so a bug or a change in BMKG's format cannot cost
@@ -100,8 +108,8 @@ raw data. One failing feed does not stop the others, but the run exits with code
 | Incremental | New, updated and unchanged counted per run | Met, logged and stored in `pipeline_runs` |
 | Resilient | Share of scheduled runs that succeed | Retry in place; success rate not reported yet |
 | Replayable | Backfill from raw tested at least once | Met |
-| Observable | An alert fires during a failure drill | Partly: run history, warnings and exit codes; no active alert yet |
-| Low cost | Billing report shows $0 per month | Not deployed yet |
+| Observable | An alert fires during a failure drill | Met for failed runs: an alert email arrived during a drill (23 Dec 2026). The "no successful run for 3 hours" alert has not been drilled yet |
+| Low cost | Billing report shows $0 per month | Deployed 23 Dec 2026; the billing report is reviewed after the parallel run |
 
 ## How to run
 
@@ -124,6 +132,22 @@ docker compose run --rm pipeline python -m src.bmkg_pipeline.backfill --commit
 ```
 
 On Linux, `data/raw/` must be writable by UID 1000.
+
+### On GCP
+
+Requirements: a GCP project with billing, Terraform 1.9+, and Docker.
+
+```bash
+cd infra
+cp terraform.tfvars.example terraform.tfvars   # project id, image tag, alert email
+terraform init && terraform plan -out=plan.tfplan
+terraform apply plan.tfplan
+```
+
+Build and push the image to the registry that `terraform output image_repository` prints, set
+`image_tag` to its tag, and apply again. The schedule is created paused; set `scheduler_paused = false`
+to start it. Run once by hand with `gcloud run jobs execute bmkg-pipeline --region us-central1 --wait`.
+Credentials come from Application Default Credentials; nothing secret is stored in the repository.
 
 ### Development setup (Python on the host)
 
@@ -186,6 +210,7 @@ python -m pytest
 | Unit | `tests/unit` | Validation, transformation, retry policy, raw zone, configuration. No database, no network |
 | Integration | `tests/integration` | Idempotent `MERGE`, revisions, quarantine, backfill safety checks, quality checks |
 | End to end | `tests/e2e` | Whole runs of `main`, with only BMKG faked |
+| Cloud | `tests/cloud` | The same rules against real BigQuery and Cloud Storage, using a throw-away dataset and bucket. Skipped unless `BQ_TEST_PROJECT` is set |
 
 Database tests run against a throw-away database (`bmkg_test`) that is rebuilt from `sql/` on
 every session, and refuse to run against any database whose name does not end in `_test`.
@@ -212,12 +237,15 @@ chasing. Details in [NOTES.md](NOTES.md).
 
 ## Known limitations
 
-- Scheduling depends on a laptop being on; gaps appear when it is off.
-- No active alerting yet, and a pipeline that does not run at all cannot report itself.
+- The local schedule depends on a laptop being on; gaps appear when it is off. The cloud schedule does not.
 - A revised event **time** would create a second row and is not detected automatically.
 - HTTP 429 is not retried; raw files are not written atomically; the log file is not rotated.
 - The scheduled run uses the local virtual environment and working copy, not the container image.
 - `migrate` re-applies every SQL file and keeps no record of what has been applied.
+- Terraform state is a local file; a remote backend with locking is the next step.
+- The `MERGE` rules exist twice (PostgreSQL and BigQuery); CI does not run the BigQuery SQL.
+- Cloud logs carry no severity, so they cannot be filtered by level.
+- Each cloud run spends about a minute starting the container before the code runs (cause not yet identified).
 
 ## Project structure
 
@@ -231,8 +259,13 @@ chasing. Details in [NOTES.md](NOTES.md).
 │   ├── process.py           # validate + transform, shared by live runs and backfill
 │   ├── load.py              # staging + MERGE, quarantine
 │   ├── monitor.py           # quality checks and run history
-│   └── backfill.py          # rebuild the tables from raw
+│   ├── backfill.py          # rebuild the tables from raw
+│   ├── warehouse.py         # one interface over PostgreSQL and BigQuery
+│   ├── load_bigquery.py     # BigQuery version of load + monitor
+│   ├── gcs.py               # raw zone in Cloud Storage
+│   └── backfill_bigquery.py # set-based rebuild for BigQuery
 ├── sql/                     # schema (numbered files) and analysis queries
+├── infra/                   # Terraform for the cloud resources
 ├── tests/                   # unit, integration, end to end
 ├── docs/                    # business key analysis
 ├── scripts/                 # loader for the analysis tables

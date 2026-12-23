@@ -82,3 +82,53 @@ was assumed to apply to the data too. The pipeline follows redirects and had kep
 **Lessons:** reproduce with the real component before declaring an incident; check the content of a
 response, not only the exit code; and the pipeline had followed a redirect silently, so the change
 could have gone unnoticed until the old address disappeared.
+
+---
+
+## 2026-12-13 — The cloud test caught a schema mismatch the fakes could not
+
+**What happened:** the unit tests for the BigQuery path used stand-ins and passed. The first run
+against real BigQuery failed: loading rejected records into `quarantine` was refused because the load
+job declared `source_feed` as nullable while the table (defined in Terraform) requires it.
+
+**Cause:** the table schema was written down twice, once in Terraform and once in Python.
+
+**Fix:** loads into permanent tables read the schema from the table itself (DECISIONS.md no. 62).
+The cloud tests stay in the suite, skipped without credentials.
+
+**Lesson:** a fake proves the logic around a service, not what the service accepts. Keep one
+definition of a schema, and test against the real thing at least once.
+
+---
+
+## 2026-12-13 — Loads failed silently while the raw files kept piling up
+
+**What happened:** rebuilding the tables from raw into BigQuery and comparing with the live PostgreSQL
+table showed a few rows with later first-seen times and one missing tsunami potential. The log showed
+why: PostgreSQL had been unreachable for several runs (8 and 9 Dec, then more between 14 and 19 Dec).
+In addition the laptop ran only 8 to 14 of the 24 hourly runs on most days.
+
+**Cause:** the pipeline writes raw first, so no raw data was lost, but a run that cannot reach the
+database cannot record its own failure: `pipeline_runs` had no row at all for those hours, so a query
+for `status = 'failed'` finds nothing. Hours when the machine was off leave no trace either.
+
+**Fix:** the pipeline now also runs in the cloud, with alerts evaluated outside it (DECISIONS.md no.
+66). The local tables can be repaired from raw with the backfill.
+
+**Lesson:** a failure that the system cannot record has to be detected from outside, by absence
+(no successful run for N hours) and not only by a failure row.
+
+---
+
+## 2026-12-23 — Reading raw files one by one made the rebuild take ten minutes
+
+**What happened:** the first BigQuery backfill dry run took 10 minutes, of which the BigQuery work
+was 15 seconds.
+
+**Cause:** about 1,700 raw files were read from Cloud Storage one at a time, one network request each.
+Locally the same loop is instant.
+
+**Fix:** files are read 8 at a time, keeping the run order; the same rebuild takes 99 seconds.
+
+**Lesson:** a loop that is free on a local disk is a latency problem against a remote store, and the
+time grows with every hourly run. A rebuild is also the recovery time after an incident.

@@ -1,7 +1,7 @@
 """Create or replace the BigQuery reporting views from sql/bigquery/views/*.sql (DECISIONS.md no. 69).
 
 The SQL files write `{dataset}` where the project and dataset go, so the same files work in any project.
-The views are read by the Looker Studio dashboard; they hold no data of their own.
+The views are what analysts and BI tools read; they hold no data of their own.
 
     python -m src.bmkg_pipeline.views --project <project> --dataset <dataset> [--dry-run]
 

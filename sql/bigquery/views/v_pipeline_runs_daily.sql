@@ -1,5 +1,5 @@
 -- One row per UTC day since the hourly cloud schedule started: did every hour get a successful run,
--- and what did the runs write? The dashboard's "Pipeline health" page.
+-- and what did the runs write?
 -- `{dataset}` is replaced with project.dataset by `python -m src.bmkg_pipeline.views`.
 CREATE OR REPLACE VIEW `{dataset}.v_pipeline_runs_daily`
 OPTIONS (description = "One row per UTC day since the cloud schedule started: coverage, outcomes and row counts.")

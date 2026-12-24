@@ -1,7 +1,7 @@
--- One row of health checks for the dashboard's scorecards: is the data unique, fresh and complete?
+-- One row of health checks: is the data unique, fresh and complete?
 -- `{dataset}` is replaced with project.dataset by `python -m src.bmkg_pipeline.views`.
 CREATE OR REPLACE VIEW `{dataset}.v_data_health`
-OPTIONS (description = "One row of data and pipeline health checks for the dashboard scorecards.")
+OPTIONS (description = "One row of data and pipeline health checks.")
 AS
 WITH quakes AS (
   SELECT

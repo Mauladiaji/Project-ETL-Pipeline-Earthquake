@@ -1,7 +1,7 @@
--- One row per earthquake, ready for the dashboard's first page (map, per day, magnitude, depth).
+-- One row per earthquake, ready for analysts and BI tools (map, per day, magnitude, depth).
 -- `{dataset}` is replaced with project.dataset by `python -m src.bmkg_pipeline.views`.
 CREATE OR REPLACE VIEW `{dataset}.v_earthquakes`
-OPTIONS (description = "One row per earthquake with dashboard-friendly fields. Source: BMKG.")
+OPTIONS (description = "One row per earthquake with analysis-ready fields. Source: BMKG.")
 AS
 SELECT
   quake_id,
@@ -10,7 +10,7 @@ SELECT
   DATETIME(event_time_utc, "Asia/Jakarta") AS event_time_wib,
   latitude,
   longitude,
-  -- Looker Studio reads a location as "latitude,longitude" text.
+  -- BI tools such as Looker Studio read a location as "latitude,longitude" text.
   CONCAT(CAST(latitude AS STRING), ",", CAST(longitude AS STRING)) AS lat_long,
   magnitude,
   -- Labels sort correctly as text, so charts need no extra sort field.

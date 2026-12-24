@@ -137,6 +137,26 @@ def test_backfill_rebuilds_from_raw_and_is_idempotent(dataset, fetch, tmp_path):
         assert target.load_earthquakes([same_quake]) == {"inserted": 0, "updated": 0, "unchanged": 1}
 
 
+def test_reporting_views_compile_and_count_duplicates(client, dataset, fetch):
+    from src.bmkg_pipeline import views
+
+    views.create_views(client, PROJECT, dataset, views.view_files())
+    # Two rows with the same business key but different ids: what the MERGE must never produce.
+    fetch("""
+        INSERT INTO `{d}.earthquakes`
+          (quake_id, event_time_utc, latitude, longitude, magnitude, depth_km, source_feed, ingested_at)
+        VALUES
+          ('a', TIMESTAMP '2026-12-01 00:00:00+00', 1.5, 120.5, 5.1, 10, 'gempaterkini', TIMESTAMP '2026-12-01 00:30:00+00'),
+          ('b', TIMESTAMP '2026-12-01 00:00:00+00', 1.5, 120.5, 5.1, 10, 'gempaterkini', TIMESTAMP '2026-12-01 01:00:00+00')
+    """)
+    assert fetch("SELECT earthquakes, duplicate_business_keys, duplicate_quake_ids FROM `{d}.v_data_health`") == [(2, 1, 0)]
+    first = fetch("""SELECT magnitude_band, depth_class, lat_long, minutes_to_ingest, seen_live
+                     FROM `{d}.v_earthquakes` WHERE quake_id = 'a'""")
+    assert first == [("M5-5.9", "1 shallow (<70 km)", "1.5,120.5", 30, False)]
+    days = fetch("SELECT COUNT(*), COUNTIF(expected_runs NOT BETWEEN 0 AND 24) FROM `{d}.v_pipeline_runs_daily`")
+    assert days[0][0] >= 1 and days[0][1] == 0
+
+
 def test_raw_zone_in_cloud_storage():
     from google.cloud import storage
 

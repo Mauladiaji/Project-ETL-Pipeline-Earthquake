@@ -132,3 +132,23 @@ Locally the same loop is instant.
 
 **Lesson:** a loop that is free on a local disk is a latency problem against a remote store, and the
 time grows with every hourly run. A rebuild is also the recovery time after an incident.
+
+---
+
+## 2026-12-24 — Two earthquakes were recorded before they happened
+
+**What happened:** a check on the new `v_earthquakes` view expected no negative `minutes_to_ingest` and
+found two, at -60 and -5 minutes. Both rows had the same `ingested_at`: 9 Dec, 11:02:13 UTC.
+
+**Cause:** that local run started at 11:02:13 and its first request failed. The laptop then went to
+sleep in the middle of the retry; the next log line is from 13:49:04, and the raw files were written at
+13:49:08. `ingested_at` is taken once, at the start of the run, so it was almost three hours older than
+the data, which already contained two newer earthquakes.
+
+**Fix:** none to the data. The earthquakes themselves are correct, and `ingested_at` also names the raw
+file each row came from, so changing it would break that link. Its meaning is now written down
+(DECISIONS.md no. 70), and the cloud job does not run on a machine that sleeps.
+
+**Lesson:** a timestamp needs a definition: "when the run started" and "when the data was fetched" are
+usually seconds apart, until they are not. A check on an impossible value found what row counts and
+duplicate checks could not.
